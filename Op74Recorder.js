@@ -805,6 +805,7 @@
       peopleRecords: [],
       peopleBindingStatus: 'idle',
       peopleRefreshQueued: false,
+      peopleRefreshClearOnMissing: false,
       playlistExpanded: false,
       loading: false,
       waiting: false,
@@ -818,6 +819,7 @@
       currentTime: 0,
       duration: 0,
       loadedTrackUrl: '',
+      audioMirrorRetried: false,
       activeObjectUrl: '',
       sourceRevision: '',
       playGeneration: 0,
@@ -1899,6 +1901,26 @@
       on(audio, 'loadedmetadata', updateAudioTime);
       on(audio, 'ended', () => nextTrack());
       on(audio, 'error', () => {
+        const activeSrc = audio.currentSrc || audio.src || '';
+        if (state.destroyed || !activeSrc) return;
+        if (!state.audioMirrorRetried) {
+          const fallbackUrl = alternateJsdelivrUrl(activeSrc) || alternateJsdelivrUrl(state.loadedTrackUrl);
+          if (fallbackUrl && fallbackUrl !== activeSrc) {
+            const retryGeneration = state.playGeneration;
+            state.audioMirrorRetried = true;
+            state.playing = false;
+            state.waiting = true;
+            setNotice('主线路加载失败，正在切换备用线路…', 'info');
+            audio.src = fallbackUrl;
+            audio.load();
+            render();
+            audio.play().catch((error) => {
+              if (state.destroyed || retryGeneration !== state.playGeneration) return;
+              handlePlayError(error);
+            });
+            return;
+          }
+        }
         state.playing = false;
         state.waiting = false;
         setNotice(mediaErrorText(audio), 'error');
@@ -1961,7 +1983,11 @@
       const githubSource = parseGitHubTreeSource(safeIndexUrl);
       const controller = new hostWindow.AbortController();
       state.loadController = controller;
-      const timeout = hostWindow.setTimeout(() => controller.abort(), config.requestTimeoutMs);
+      let timedOut = false;
+      const timeout = hostWindow.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, config.requestTimeoutMs);
       try {
         const sourceRevision = githubSource
           ? await resolveGitHubCommitSha(githubSource, controller.signal)
@@ -1997,8 +2023,11 @@
         state.sourceRevision = sourceRevision;
         return tracks;
       } catch (error) {
+        if (timedOut) {
+          throw new Error('歌单加载超时，请点击重试。');
+        }
         if (controller.signal.aborted && (!error || error.name !== 'AbortError')) {
-          throw new Error('歌单加载超时。');
+          throw new Error('歌单加载超时，请点击重试。');
         }
         throw error;
       } finally {
@@ -2203,14 +2232,32 @@
       }
     }
 
+    function alternateJsdelivrUrl(rawUrl) {
+      if (typeof rawUrl !== 'string' || !rawUrl) return '';
+      try {
+        const parsed = new hostWindow.URL(rawUrl);
+        if (parsed.hostname === 'cdn.jsdelivr.net') {
+          parsed.hostname = 'testingcf.jsdelivr.net';
+          return parsed.href;
+        }
+        if (parsed.hostname === 'testingcf.jsdelivr.net') {
+          parsed.hostname = 'cdn.jsdelivr.net';
+          return parsed.href;
+        }
+      } catch (_error) {}
+      return '';
+    }
+
     async function playTrack(index) {
       const track = state.tracks[index];
       if (!track || state.destroyed) return;
       if (state.index === index && state.caching) return;
       if (state.index === index && state.loadedTrackUrl === track.url && audio.src) {
+        const generation = state.playGeneration;
         try {
           await audio.play();
         } catch (error) {
+          if (state.destroyed || generation !== state.playGeneration) return;
           handlePlayError(error);
         }
         return;
@@ -2221,6 +2268,7 @@
       state.currentTime = 0;
       state.duration = 0;
       state.caching = false;
+      state.audioMirrorRetried = false;
       resetAudioElementOnly();
       releaseActiveObjectUrl();
 
@@ -2254,6 +2302,7 @@
       try {
         await audio.play();
       } catch (error) {
+        if (state.destroyed || generation !== state.playGeneration) return;
         handlePlayError(error);
       }
     }
@@ -2345,13 +2394,27 @@
           cachedTrackUrls.add(track.url);
           return;
         }
-        const response = await hostWindow.fetch(track.url, {
-          signal: controller.signal,
-          cache: 'default',
-          credentials: 'omit',
-          mode: 'cors',
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        let response;
+        try {
+          response = await hostWindow.fetch(track.url, {
+            signal: controller.signal,
+            cache: 'default',
+            credentials: 'omit',
+            mode: 'cors',
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        } catch (primaryError) {
+          if (primaryError && primaryError.name === 'AbortError') throw primaryError;
+          const fallbackUrl = alternateJsdelivrUrl(track.url);
+          if (!fallbackUrl) throw primaryError;
+          response = await hostWindow.fetch(fallbackUrl, {
+            signal: controller.signal,
+            cache: 'default',
+            credentials: 'omit',
+            mode: 'cors',
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        }
         await cache.put(track.url, response.clone());
         cachedTrackUrls.add(track.url);
       })();
@@ -2401,7 +2464,9 @@
         return;
       }
       if (audio.paused) {
+        const generation = state.playGeneration;
         audio.play().catch((error) => {
+          if (state.destroyed || generation !== state.playGeneration) return;
           if (error && error.name === 'NotAllowedError') {
             setNotice('播放被浏览器拦截，请再点一次。', 'error');
           }
@@ -2473,6 +2538,7 @@
     function resetAudioSource() {
       state.playGeneration += 1;
       state.caching = false;
+      state.audioMirrorRetried = false;
       resetAudioElementOnly();
       releaseActiveObjectUrl();
       state.loadedTrackUrl = '';
@@ -2532,7 +2598,7 @@
         return [{
           name,
           record: {
-            在场: rawRecord.在场 === true,
+            在场: rawRecord.在场 === true || rawRecord.在场 === 'true',
             关系: stringOrFallback(rawRecord.关系, '尚未形成明确关系', 500),
             联结: Math.round(clampNumber(rawRecord.联结, 0, 5, 0)),
           },
@@ -2573,9 +2639,19 @@
       }
     }
 
-    function refreshPeopleFromMvu() {
+    function refreshPeopleFromMvu(clearWhenMissing = false) {
+      if (state.destroyed) return false;
       const records = readPeopleFromMvu();
-      if (!records) return false;
+      if (!records) {
+        if (clearWhenMissing && state.peopleBindingStatus !== 'preview') {
+          state.peopleRecords = [];
+          state.peopleSelected = '';
+          state.peopleBindingStatus = 'unavailable';
+          renderPeopleIndex();
+          renderPeopleView();
+        }
+        return false;
+      }
       state.peopleRecords = records;
       state.peopleBindingStatus = 'bound';
       if (state.peopleSelected && !records.some((item) => item.name === state.peopleSelected)) {
@@ -2586,12 +2662,17 @@
       return true;
     }
 
-    function queuePeopleRefresh() {
-      if (state.peopleRefreshQueued || state.destroyed) return;
+    function queuePeopleRefresh(clearWhenMissing = false) {
+      if (state.destroyed) return;
+      if (clearWhenMissing) state.peopleRefreshClearOnMissing = true;
+      if (state.peopleRefreshQueued) return;
       state.peopleRefreshQueued = true;
       hostWindow.setTimeout(() => {
         state.peopleRefreshQueued = false;
-        refreshPeopleFromMvu();
+        const shouldClear = state.peopleRefreshClearOnMissing;
+        state.peopleRefreshClearOnMissing = false;
+        if (state.destroyed) return;
+        refreshPeopleFromMvu(shouldClear);
       }, 0);
     }
 
@@ -2603,6 +2684,7 @@
           await waitGlobal('Mvu');
         } catch (_error) {}
       }
+      if (state.destroyed) return false;
       const mvu = runtimeObject('Mvu');
       if (!mvu || typeof mvu.getMvuData !== 'function') {
         if (!state.peopleRecords.length) state.peopleBindingStatus = 'unavailable';
@@ -2610,23 +2692,43 @@
         return false;
       }
       const eventOn = runtimeFunction('eventOn');
-      if (eventOn && mvu.events) {
-        [mvu.events.VARIABLE_INITIALIZED, mvu.events.VARIABLE_UPDATE_ENDED]
-          .filter(Boolean)
-          .forEach((eventName) => {
-            try {
-              const subscription = eventOn(eventName, queuePeopleRefresh);
-              if (subscription && typeof subscription.stop === 'function') {
-                disposers.push(() => subscription.stop());
-              }
-            } catch (_error) {}
-          });
+      if (eventOn) {
+        if (mvu.events) {
+          [mvu.events.VARIABLE_INITIALIZED, mvu.events.VARIABLE_UPDATE_ENDED]
+            .filter(Boolean)
+            .forEach((eventName) => {
+              try {
+                const subscription = eventOn(eventName, () => queuePeopleRefresh(false));
+                if (subscription && typeof subscription.stop === 'function') {
+                  disposers.push(() => subscription.stop());
+                }
+              } catch (_error) {}
+            });
+        }
+        const tavernEvents = runtimeObject('tavern_events');
+        if (tavernEvents) {
+          [
+            tavernEvents.CHAT_CHANGED,
+            tavernEvents.MESSAGE_DELETED,
+            tavernEvents.MESSAGE_SWIPED,
+          ]
+            .filter(Boolean)
+            .forEach((eventName) => {
+              try {
+                const subscription = eventOn(eventName, () => queuePeopleRefresh(true));
+                if (subscription && typeof subscription.stop === 'function') {
+                  disposers.push(() => subscription.stop());
+                }
+              } catch (_error) {}
+            });
+        }
       }
       for (let attempt = 0; attempt < 40; attempt += 1) {
         if (state.destroyed) return false;
         if (refreshPeopleFromMvu()) return true;
         await new Promise((resolve) => hostWindow.setTimeout(resolve, 100));
       }
+      if (state.destroyed) return false;
       if (!state.peopleRecords.length) state.peopleBindingStatus = 'unavailable';
       renderPeopleIndex();
       return false;
@@ -2664,9 +2766,14 @@
         const chineseName = element('span', 'op74-fmp-people-entry-name op74-fmp-people-entry-name-cn');
         chineseName.textContent = item.name;
         const russianName = element('span', 'op74-fmp-people-entry-name op74-fmp-people-entry-name-ru');
-        russianName.lang = 'ru';
+        const russianGivenName = PEOPLE_RUSSIAN_GIVEN_NAMES[item.name];
+        if (russianGivenName) {
+          russianName.lang = 'ru';
+          russianName.textContent = russianGivenName;
+        } else {
+          russianName.textContent = item.name;
+        }
         russianName.setAttribute('aria-hidden', 'true');
-        russianName.textContent = PEOPLE_RUSSIAN_GIVEN_NAMES[item.name] || item.name;
         button.append(chineseName, russianName);
         fragment.appendChild(button);
       });
@@ -2734,6 +2841,7 @@
       ui.peopleLightbox.hidden = false;
       ui.peoplePhoto.setAttribute('aria-expanded', 'true');
       hostWindow.requestAnimationFrame(() => {
+        if (state.destroyed) return;
         ui.peopleLightboxClose.focus({ preventScroll: true });
       });
     }
@@ -2757,6 +2865,7 @@
       renderPeopleView();
       if (!shouldFocus) return;
       hostWindow.requestAnimationFrame(() => {
+        if (state.destroyed) return;
         if (state.peopleSelected) {
           ui.peopleBackButton.focus({ preventScroll: true });
         } else {
@@ -2775,6 +2884,7 @@
       ui.chroniclePanel.dataset.chronicleView = state.chronicleGatePassed ? 'index' : 'gate';
       if (!shouldFocus) return;
       hostWindow.requestAnimationFrame(() => {
+        if (state.destroyed) return;
         const focusTarget = state.chronicleGatePassed
           ? ui.chronicleIndex.querySelector('.op74-fmp-chronicle-entry-summary')
           : ui.chronicleGateButton;
@@ -2821,7 +2931,7 @@
       if (target === 'encyclopedia') setEncyclopediaCategory('', false);
       if (target === 'people') {
         setPeopleSelected('', false);
-        refreshPeopleFromMvu();
+        refreshPeopleFromMvu(state.peopleBindingStatus === 'bound');
       }
       if (target === 'chronicle') resetChronicle();
       swapSurface(target, true);
@@ -2903,6 +3013,7 @@
         }));
       } catch (_error) {}
       hostWindow.requestAnimationFrame(() => {
+        if (state.destroyed) return;
         const targetNode = surfaceNode(target);
         const targetRect = targetNode.getBoundingClientRect();
         state.x = centerX - targetRect.width / 2;
@@ -3007,6 +3118,7 @@
         ui.encyclopediaBackButton.title = '返回百科分类';
         if (shouldFocus) {
           hostWindow.requestAnimationFrame(() => {
+            if (state.destroyed) return;
             ui.encyclopediaBackButton.focus({ preventScroll: true });
           });
         }
@@ -3023,7 +3135,10 @@
           const target = ui.encyclopediaIndex.querySelector(
             `button[data-encyclopedia-category="${previousCategory}"]`,
           ) || ui.encyclopediaIndex.querySelector('button[data-encyclopedia-category]');
-          hostWindow.requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+          hostWindow.requestAnimationFrame(() => {
+            if (state.destroyed) return;
+            target?.focus({ preventScroll: true });
+          });
         }
       }
     }
@@ -3186,8 +3301,10 @@
     function scheduleTrackOverflowUpdate() {
       if (state.trackMeasureFrame || state.destroyed) return;
       state.trackMeasureFrame = hostWindow.requestAnimationFrame(() => {
+        if (state.destroyed) return;
         state.trackMeasureFrame = hostWindow.requestAnimationFrame(() => {
           state.trackMeasureFrame = 0;
+          if (state.destroyed) return;
           updateOverflowState(ui.nowTitle, ui.nowTitleText);
           ui.trackList.querySelectorAll('.op74-fmp-track-button').forEach((button) => {
             const nameWindow = button.querySelector('.op74-fmp-track-name-window');
