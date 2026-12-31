@@ -325,7 +325,7 @@
     requestTimeoutMs: 12000,
   };
 
-  const VERSION = '0.23.11';
+  const VERSION = '0.23.12';
   const RUNTIME_KEY = '__OP74_FLOATING_MUSIC_PLAYER__';
   const ROOT_ID = 'op74-fmp-root';
   const STYLE_ID = 'op74-fmp-style';
@@ -351,6 +351,8 @@
     '妮基塔',
     '安东尼娅',
     '维亚切斯拉娃',
+    '林雅芝',
+    '秦知世',
   ]);
   const PEOPLE_RUSSIAN_GIVEN_NAMES = Object.freeze({
     阿列克谢: 'Алексей',
@@ -373,6 +375,8 @@
     '娜杰日达',
     '德米特里',
     '雅科夫',
+    '余卫东',
+    '佐伯节子',
   ]);
   const PEOPLE_DISPLAY_RANK = new Map(
     PEOPLE_DISPLAY_ORDER.map((name, index) => [name, index]),
@@ -422,6 +426,16 @@
       fullName: '娜杰日达·斯捷潘诺夫娜·伊格纳季耶娃',
       portrait: 'https://i.postimg.cc/pL8Mt2xb/07.png',
       introduction: '喀山警局民警，负责街道秩序与日常治安事务，工作范围包括宗教场所周边及居民纠纷处置。长期从事一线巡查，在辖区内具有稳定的人际联系和现场处置经验。',
+    }),
+    余卫东: Object.freeze({
+      fullName: '余卫东',
+      portrait: '',
+      introduction: '历史研究所助理研究员，从事中苏现代史与经济史研究，任赴俄调研组外联执行人。负责行程统筹、票据接洽与组内事务，熟悉火车站、邮电局与招待所的办事流程，并承担同行成员的照应与报备事宜。',
+    }),
+    佐伯节子: Object.freeze({
+      fullName: '佐伯节子',
+      portrait: '',
+      introduction: '日本出版社海外特辑部主编，常驻东京，负责海外专栏的选题、发稿与版面统筹。经俄日合资企业办事处以越洋电话和传真远程对接现场稿件，不随行赴俄。',
     }),
   });
   const CHRONICLE_CHAPTERS = Object.freeze([
@@ -512,6 +526,22 @@
       city: '伏尔加格勒／顿河畔罗斯托夫',
       summary: '一本旧小说让旅人从另一条年代久远的路线回望自身，并继续完成眼前的行程。',
       newCharacters: Object.freeze(['塔季扬娜（书中人物）']),
+    }),
+    Object.freeze({
+      id: 'L',
+      title: '临时停靠',
+      russian: 'Остановка по требованию',
+      city: '哈巴罗夫斯克',
+      summary: '东行列车在哈巴罗夫斯克停靠整备的一段空档，让候车厅角落里裹成毛球的滞留旅人有了新的去处。',
+      newCharacters: Object.freeze(['林雅芝']),
+    }),
+    Object.freeze({
+      id: 'M',
+      title: '海风自太平洋来',
+      russian: 'Ветер с Тихого океана',
+      city: '符拉迪沃斯托克',
+      summary: '刚开放的港城街面处处新鲜；一只箱子的下落把旅店、码头与采风的街道串成一场手脚和眼力的较量。',
+      newCharacters: Object.freeze(['秦知世']),
     }),
   ]);
   const ENCYCLOPEDIA_CATEGORIES = [
@@ -649,6 +679,10 @@
         {
           title: '顿河畔罗斯托夫｜南方门户',
           body: '农机制造受集体农庄需求和信贷萎缩拖累，港口、粮食、蔬果与街市贸易却依靠南方交通继续活跃；倒汇者、商队和临时工作随人流聚集。\n顿河、亚速海与高加索方向在此交会。哥萨克传统重新公开出现，亚美尼亚等多族社区、南方集市及来自冲突地区的难民让城市既热闹又不安。',
+        },
+        {
+          title: '哈巴罗夫斯克｜阿穆尔河畔',
+          body: '机械、造船、炼油与林木加工构成工业骨架，远东军区与行政机构设于此地；国防订单收缩后，跨江对华易货和倒爷生意成为1992年最热闹的新行当。\n阿穆尔河与乌苏里江在城边交汇，隔江即是中国。西伯利亚大铁路的东行列车多在此停靠整备，再往符拉迪沃斯托克去；江堤、军港与干冷漫长的冬季构成这座边城的日常。',
         },
         {
           title: '符拉迪沃斯托克｜太平洋门户',
